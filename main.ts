@@ -1,306 +1,180 @@
-/**
- * Splash Curling — TypeScript entry point for the make.fun submission.
- *
- * The playable game ships as a single self-contained `index.html`
- * (inline CSS/JS, canvas rendering, WebAudio-synthesised sound, no
- * network, no build step). This module is the typed, compilable
- * extraction of the game's core logic from that file: rink geometry,
- * stone physics (friction, spin curl, equal-mass elastic collisions),
- * AI shot selection, and end scoring. Constants and formulas match
- * `index.html` exactly, so behaviour is identical.
- *
- * Compile check: `tsc --noEmit --strict main.ts`
- */
+// A working best-game-01 entry (Node 22, standard library only): the game is this directory's
+// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
+// modules, no library and no network request), and the program hands it in. It copies game/ and
+// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
+// judge reads, with the vendored make.fun library. A starting point, not a winner: Block Dodger, a
+// plain 2D canvas game where a paddle dodges falling blocks and catches coins, with a title screen,
+// score, lives and levels, game over and restart, flat colours and no sound. Build your own game
+// (any genre, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
+// in screenshots/ (the first by name is the cover) and run it.
+//
+// Serve it locally with `node serve.ts`, then open http://localhost:8080.
+// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-export type Team = "red" | "blue";
+import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildDossier } from './vendor/makefun-game.ts';
+import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
 
-export interface Vec {
-  x: number;
-  y: number;
+const here = fileURLToPath(new URL('.', import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+// Splash Curling hand-in: the duck-versus-whale pool game lives in game/index.html,
+// a single offline page; this entrypoint copies it with its screenshots and writes the dossier.
+console.log('Splash Curling: handing in game/ and screenshots/');
+
+mkdirSync(out, { recursive: true });
+cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
+mkdirSync(join(out, 'screenshots'), { recursive: true });
+if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+
+// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
+// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
+// files, in all, or a path under game/ over 1000 bytes: game/ counts beside /output's own 1000-entry cap, its
+// screenshots/ and dossier.json).
+const caps: DossierCaps = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
+};
+try {
+  writeFileSync(
+    join(out, 'dossier.json'),
+    buildDossier(out, caps),
+  );
+} catch (err) {
+  if (!(err instanceof DossierError)) throw err;
+  // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
+  // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
+  console.error(refusalReport(out, 'game', caps, err));
+  process.exitCode = 1;
 }
 
-export interface Stone extends Vec {
-  vx: number;
-  vy: number;
-  team: Team;
-  spin: number;
-  moving: boolean;
-  angle: number;
-}
-
-export interface Shot {
-  angle: number; // radians, 0 = straight down-rink
-  power: number; // 0..100
-  spin: number; // -1..1, sign picks curl direction
-}
-
-export interface EndResult {
-  winner: Team | null;
-  points: number;
-}
-
-/** Rink geometry (canvas pixels), shared with index.html. */
-export const RINK = {
-  width: 1000,
-  height: 560,
-  house: { x: 815, y: 280 } as Vec, // the life ring
-  stoneRadius: 17,
-  start: { x: 120, y: 280 } as Vec,
-  houseRadius: 128,
-} as const;
-
-/** Ice/water friction deceleration, px/s^2. */
-export const FRICTION = 185;
-
-/** Stones per team per end, and ends per match. */
-export const STONES_PER_END = 4;
-export const ENDS_PER_MATCH = 3;
-
-export const clamp = (v: number, a: number, b: number): number =>
-  Math.max(a, Math.min(b, v));
-
-export const dist = (a: Vec, b: Vec): number => Math.hypot(a.x - b.x, a.y - b.y);
-
-/** Launch speed for a power value: 0..100 -> 190..650 px/s. */
-export const launchSpeed = (power: number): number => 190 + power * 4.6;
-
-export function newStone(team: Team): Stone {
-  return {
-    x: RINK.start.x,
-    y: RINK.start.y,
-    vx: 0,
-    vy: 0,
-    team,
-    spin: 0,
-    moving: false,
-    angle: Math.random() * Math.PI * 2,
-  };
-}
-
-/** Put a stone in motion according to a shot. */
-export function throwStone(team: Team, shot: Shot): Stone {
-  const stone = newStone(team);
-  const speed = launchSpeed(shot.power);
-  stone.vx = Math.cos(shot.angle) * speed;
-  stone.vy = Math.sin(shot.angle) * speed;
-  stone.spin = shot.spin;
-  stone.moving = true;
-  return stone;
-}
+// ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
 
 /**
- * Advance all stones by dt seconds. Returns true while any stone is
- * still moving. Spin curl bends the path perpendicular to travel,
- * stronger as the stone slows — like a real curling stone.
- * `onCollision` fires with impact strength for sound/particles.
+ * Every refusal buildDossier would make of `dir` under `caps`, one line each, where buildDossier itself stops at the
+ * first: a cap (`dossier cap:`) with the path over it and what was measured, a count or bytes, or another rule a file
+ * breaks (`dossier:`). `root` is the directory the kit hands in, game or app. It reads only directory listings and
+ * each screenshot's first 8 bytes.
  */
-export function stepPhysics(
-  stones: Stone[],
-  dt: number,
-  onCollision?: (a: Stone, b: Stone, impact: number) => void,
-): boolean {
-  let anyMoving = false;
-
-  for (const s of stones) {
-    if (!s.moving) continue;
-    anyMoving = true;
-    const speed = Math.hypot(s.vx, s.vy);
-    if (speed < 4) {
-      s.moving = false;
-      s.vx = 0;
-      s.vy = 0;
-      continue;
+function dossierRefusals(dir: string, root: 'game' | 'app', caps: DossierCaps): string[] {
+  const found: string[] = [];
+  const n = (v: number): string => v.toLocaleString('en-US');
+  const cap = (k: 'max_files' | 'max_bytes' | 'path_max_bytes'): number | undefined => (caps as unknown as Record<string, number | undefined>)[`${root}_${k}`];
+  const isDirectory = (path: string): boolean => {
+    try {
+      return lstatSync(path).isDirectory();
+    } catch {
+      return false;
     }
-    const bend = s.spin * 26 * (1 - speed / 700);
-    const px = -s.vy / speed;
-    const py = s.vx / speed;
-    s.vx += px * bend * dt;
-    s.vy += py * bend * dt;
+  };
+  const listing = (path: string, shown: string) => {
+    try {
+      return readdirSync(path, { withFileTypes: true });
+    } catch {
+      found.push(`dossier: ${shown} cannot be read`);
+      return [];
+    }
+  };
 
-    const nextSpeed = Math.max(0, speed - FRICTION * dt);
-    s.vx *= nextSpeed / speed;
-    s.vy *= nextSpeed / speed;
-    s.x += s.vx * dt;
-    s.y += s.vy * dt;
-    s.angle += s.spin * dt * 2;
+  // The tree, walked as buildDossier walks it: every file, directory and link is an entry, and the files' sizes are summed.
+  const treeDir = join(dir, root);
+  const maxEntries = cap('max_files') ?? Infinity;
+  const maxTreeBytes = cap('max_bytes') ?? Infinity;
+  const maxPathBytes = cap('path_max_bytes') ?? GAME_PATH_MAX_BYTES;
+  if (!isDirectory(treeDir)) found.push(`dossier: ${root}/ is missing or not a directory (it is a directory of static files, its index.html at its root)`);
+  else {
+    const files: { path: string; bytes: number }[] = [];
+    const directories: string[] = [];
+    const longPaths: string[] = [];
+    // The entries in each directory at the tree's root, at any depth: where a count over the cap comes from.
+    const under = new Map<string, number>();
+    let entries = 0;
+    const stack = [''];
+    while (stack.length > 0) {
+      const rel = stack.pop()!;
+      for (const e of listing(rel === '' ? treeDir : join(treeDir, rel), rel === '' ? `${root}/` : `${root}/${rel}/`)) {
+        const path = rel === '' ? e.name : `${rel}/${e.name}`;
+        const pathBytes = Buffer.byteLength(path);
+        if (pathBytes > maxPathBytes) longPaths.push(`dossier cap: ${root}/${path} is a path of ${n(pathBytes)} bytes (max ${n(maxPathBytes)})`);
+        entries++;
+        const top = path.split('/')[0]!;
+        const st = lstatSync(join(treeDir, path));
+        if (st.isDirectory()) {
+          directories.push(path);
+          stack.push(path);
+        } else if (st.isFile()) files.push({ path, bytes: st.size });
+        else found.push(`dossier: ${root}/${path} is a symbolic link or special file (${root}/ holds plain files and directories only)`);
+        if (rel !== '') under.set(top, (under.get(top) ?? 0) + 1);
+      }
+    }
+    found.push(...longPaths.slice(0, 5));
+    if (longPaths.length > 5) found.push(`dossier cap: ... and ${n(longPaths.length - 5)} more paths under ${root}/ over ${n(maxPathBytes)} bytes`);
+    if (entries > maxEntries) {
+      const most = [...under].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([top, count]) => `${root}/${top}/ (${n(count)})`);
+      found.push(`dossier cap: ${root}/ has ${n(entries)} files and directories (max ${n(maxEntries)})${most.length > 0 ? `; the most in ${most.join(', ')}` : ''}`);
+    }
+    const total = files.reduce((sum, f) => sum + f.bytes, 0);
+    if (total > maxTreeBytes) {
+      const largest = [...files].sort((a, b) => b.bytes - a.bytes).slice(0, 3).map((f) => `${root}/${f.path} (${n(f.bytes)} bytes)`);
+      found.push(`dossier cap: ${root}/'s files come to ${n(total)} bytes (max ${n(maxTreeBytes)}); the largest: ${largest.join(', ')}`);
+    }
+    const index = files.find((f) => f.path === 'index.html');
+    if (directories.includes('index.html')) found.push(`dossier: ${root}/index.html is a directory, not the page`);
+    else if (index === undefined) found.push(`dossier: ${root}/index.html is missing (the page a browser opens, at ${root}/'s root)`);
+    else if (index.bytes > INDEX_HTML_MAX_BYTES) found.push(`dossier cap: ${root}/index.html is ${n(index.bytes)} bytes (max ${n(INDEX_HTML_MAX_BYTES)})`);
   }
 
-  // Equal-mass elastic collisions between stones.
-  const diameter = RINK.stoneRadius * 2;
-  for (let i = 0; i < stones.length; i++) {
-    for (let j = i + 1; j < stones.length; j++) {
-      const a = stones[i];
-      const b = stones[j];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const d = Math.hypot(dx, dy);
-      if (d === 0 || d >= diameter) continue;
-
-      const nx = dx / d;
-      const ny = dy / d;
-      const overlap = (diameter - d) / 2;
-      a.x -= nx * overlap;
-      a.y -= ny * overlap;
-      b.x += nx * overlap;
-      b.y += ny * overlap;
-
-      const impact = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
-      if (impact > 0) {
-        a.vx -= impact * nx;
-        a.vy -= impact * ny;
-        b.vx += impact * nx;
-        b.vy += impact * ny;
-        a.moving = true;
-        b.moving = true;
-        const spinA = a.spin;
-        a.spin = b.spin * 0.4;
-        b.spin = spinA * 0.4;
-        onCollision?.(a, b, impact);
+  // screenshots/: its plain files whose names do not start with '.', in name order, as buildDossier reads them.
+  const shotsDir = join(dir, 'screenshots');
+  const maxShots = Math.min(caps.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES);
+  const maxShotBytes = Math.min(caps.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES);
+  if (!isDirectory(shotsDir)) found.push('dossier: screenshots/ is missing or not a directory (it holds your PNG or JPEG screenshots, the first by name the cover)');
+  else {
+    const shots = listing(shotsDir, 'screenshots/')
+      .filter((e) => e.isFile() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort();
+    if (shots.length === 0) found.push('dossier: screenshots/ holds no image (the first by name is the cover)');
+    if (shots.length > maxShots) found.push(`dossier cap: screenshots/ has ${n(shots.length)} files (max ${n(maxShots)}): ${shots.join(', ')}`);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const name of shots) {
+      const path = join(shotsDir, name);
+      if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/.test(name)) found.push(`dossier: screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters, not starting with . or -`);
+      const bytes = lstatSync(path).size;
+      if (bytes > maxShotBytes) found.push(`dossier cap: screenshots/${name} is ${n(bytes)} bytes (max ${n(maxShotBytes)})`);
+      const head = Buffer.alloc(8);
+      const fd = openSync(path, 'r');
+      try {
+        readSync(fd, head, 0, 8, 0);
+      } finally {
+        closeSync(fd);
+      }
+      if (!head.equals(png) && !(head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff)) {
+        found.push(`dossier: screenshots/${name} is neither a PNG nor a JPEG (screenshots/ holds only the images: keep a file such as shots.json beside it)`);
       }
     }
   }
-
-  return anyMoving;
+  return found;
 }
 
-/**
- * Score a finished end: the team with the stone closest to the button
- * scores one point for every stone nearer the centre than the
- * opponent's best stone inside the house.
- */
-export function scoreEnd(stones: Stone[]): EndResult {
-  const inHouse = stones
-    .filter((s) => dist(s, RINK.house) < RINK.houseRadius)
-    .sort((a, b) => dist(a, RINK.house) - dist(b, RINK.house));
-
-  if (inHouse.length === 0) return { winner: null, points: 0 };
-
-  const winner = inHouse[0].team;
-  let points = 0;
-  for (const s of inHouse) {
-    if (s.team !== winner) break;
-    points++;
+/** What main.ts prints on stderr when buildDossier refuses: every refusal dossierRefusals finds, then buildDossier's own words. */
+function refusalReport(dir: string, root: 'game' | 'app', caps: DossierCaps, err: Error): string {
+  let found: string[] = [];
+  try {
+    found = dossierRefusals(dir, root, caps);
+  } catch {
+    // A file that went away mid-walk: buildDossier's own words below still name what it refused.
   }
-  return { winner, points };
+  if (found.length === 0) return `main.ts: no dossier.json written: ${err.message}`;
+  return [
+    `main.ts: no dossier.json written: buildDossier refuses this entry (${found.length === 1 ? '1 reason' : `${found.length} reasons`}):`,
+    ...found.map((line) => `  ${line}`),
+    `(buildDossier stopped at the first it met: ${err.message})`,
+  ].join('\n');
 }
-
-/**
- * CPU (whale) shot selection. Draws toward the house, but if the
- * player has a stone close to the button it attempts a takeout.
- * Power is derived from friction so the stone stops near the target,
- * with aim compensated for expected curl drift.
- */
-export function aiShot(stones: Stone[], rng: () => number = Math.random): Shot {
-  const threats = stones.filter(
-    (s) => s.team === "red" && dist(s, RINK.house) < 150,
-  );
-
-  let tx = RINK.house.x + (rng() * 46 - 23);
-  let ty = RINK.house.y + (rng() * 46 - 23);
-  if (threats.length > 0) {
-    const target = threats.sort(
-      (a, b) => dist(a, RINK.house) - dist(b, RINK.house),
-    )[0];
-    tx = target.x;
-    ty = target.y;
-  }
-
-  const dx = tx - RINK.start.x;
-  const dy = ty - RINK.start.y;
-  const d = Math.hypot(dx, dy);
-  const speed = Math.sqrt(2 * FRICTION * d) * 1.03;
-  const power = clamp((speed - 190) / 4.6, 5, 100);
-  const spin = (rng() < 0.5 ? -1 : 1) * (0.2 + rng() * 0.5);
-  const drift = spin * 38;
-  const angle = Math.atan2(dy, dx) - Math.atan2(drift, d) + (rng() * 0.012 - 0.006);
-
-  return { angle, power, spin };
-}
-
-/** Simulate a shot's path for the dotted aim preview. */
-export function previewPath(shot: Shot, steps = 220): Vec[] {
-  const points: Vec[] = [];
-  let x = RINK.start.x;
-  let y = RINK.start.y;
-  const speed0 = launchSpeed(shot.power);
-  let vx = Math.cos(shot.angle) * speed0;
-  let vy = Math.sin(shot.angle) * speed0;
-
-  for (let i = 0; i < steps; i++) {
-    const speed = Math.hypot(vx, vy);
-    if (speed < 8) break;
-    const bend = shot.spin * 26 * (1 - speed / 700);
-    vx += (-vy / speed) * (bend / 60);
-    vy += (vx / speed) * (bend / 60);
-    const nextSpeed = Math.max(0, speed - FRICTION / 60);
-    vx *= nextSpeed / speed;
-    vy *= nextSpeed / speed;
-    x += vx / 60;
-    y += vy / 60;
-    points.push({ x, y });
-  }
-  return points;
-}
-
-/**
- * Match state machine skeleton mirroring index.html phases:
- * aim -> sliding -> (next turn | score end) -> match over.
- */
-export type Phase = "aim" | "sliding" | "scoring" | "matchOver";
-
-export interface MatchState {
-  stones: Stone[];
-  thrown: Record<Team, number>;
-  score: Record<Team, number>;
-  end: number;
-  turn: Team;
-  phase: Phase;
-}
-
-export function newMatch(): MatchState {
-  return {
-    stones: [],
-    thrown: { red: 0, blue: 0 },
-    score: { red: 0, blue: 0 },
-    end: 1,
-    turn: "red",
-    phase: "aim",
-  };
-}
-
-/** After stones stop: hand over the turn, or score the end. */
-export function advanceTurn(state: MatchState): MatchState {
-  const endDone =
-    state.thrown.red >= STONES_PER_END && state.thrown.blue >= STONES_PER_END;
-
-  if (!endDone) {
-    state.turn = state.turn === "red" ? "blue" : "red";
-    state.phase = "aim";
-    return state;
-  }
-
-  const result = scoreEnd(state.stones);
-  if (result.winner) state.score[result.winner] += result.points;
-
-  if (state.end >= ENDS_PER_MATCH) {
-    state.phase = "matchOver";
-  } else {
-    state.end++;
-    state.stones = [];
-    state.thrown = { red: 0, blue: 0 };
-    state.turn = "red";
-    state.phase = "aim";
-  }
-  return state;
-}
-
-export const GAME_INFO = {
-  name: "Splash Curling",
-  theme: "Cute water/pool curling: player duck vs CPU whale, life-ring house",
-  controls: {
-    aim: "Arrow keys (angle/power), A/D spin, Space throw",
-    mouse: "Drag back from the stone and release",
-    mute: "M key or on-screen button",
-  },
-  entry: "index.html",
-} as const;

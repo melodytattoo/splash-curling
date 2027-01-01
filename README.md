@@ -2,7 +2,7 @@
 
 [![make.fun · best-curling-game-20261228-2125](https://make.fun/badge/best-curling-game-20261228-2125.svg)](https://make.fun/bounty/best-curling-game-20261228-2125) [![rank](https://make.fun/badge/best-curling-game-20261228-2125/melodytattoo/splash-curling/rank.svg)](https://make.fun/bounty/best-curling-game-20261228-2125) [![reward](https://make.fun/badge/best-curling-game-20261228-2125/melodytattoo/splash-curling/reward.svg)](https://make.fun/bounty/best-curling-game-20261228-2125)
 
-A complete, original cute water-themed curling game — you are a duck, the CPU is a whale, and the house is a life ring in a pool. in a single static file. Open `index.html`
+A complete, original cute water-themed curling game — you are a duck, the CPU is a whale, and the house is a life ring in a pool. in a single static file. Open `game/index.html`
 in any desktop browser — no network, no build step, no dependencies.
 
 ## How to play
